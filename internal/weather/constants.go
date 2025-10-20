@@ -1,0 +1,30 @@
+package weather
+
+const (
+	ConditionUnknown      = "Unknown"
+	ConditionSunny        = "Sunny"
+	ConditionPartlyCloudy = "PartlyCloudy"
+	ConditionCloudy       = "Cloudy"
+	ConditionVeryCloudy   = "VeryCloudy"
+	ConditionLightShowers = "LightShowers"
+	ConditionHeavyShowers = "HeavyShowers"
+	ConditionLightSnow    = "LightSnow"
+	ConditionHeavySnow    = "HeavySnow"
+	ConditionThunderstorm = "Thunderstorm"
+	ConditionFog          = "Fog"
+	ConditionOvercast     = "Overcast"
+
+	ConditionClear   = "Clear"
+	ConditionClouds  = "Clouds"
+	ConditionRain    = "Rain"
+	ConditionDrizzle = "Drizzle"
+	ConditionSnow    = "Snow"
+	ConditionMist    = "Mist"
+	ConditionSmoke   = "Smoke"
+	ConditionHaze    = "Haze"
+	ConditionDust    = "Dust"
+	ConditionSand    = "Sand"
+	ConditionAsh     = "Ash"
+	ConditionSquall  = "Squall"
+	ConditionTornado = "Tornado"
+)

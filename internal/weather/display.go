@@ -3,106 +3,128 @@ package weather
 import (
 	"fmt"
 	"math"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/fatih/color"
 )
 
-const (
-	MpsToMph = 2.23694
-	KphToMph = 0.621371
-	MpsToKph = 3.6
-)
-
-type Condition = string
-
-const (
-	ConditionUnknown      Condition = "Unknown"
-	ConditionClear        Condition = "Clear"
-	ConditionClouds       Condition = "Clouds"
-	ConditionRain         Condition = "Rain"
-	ConditionSnow         Condition = "Snow"
-	ConditionThunderstorm Condition = "Thunderstorm"
-	ConditionSunny        Condition = "Sunny"
-	ConditionPartlyCloudy Condition = "PartlyCloudy"
-	ConditionCloudy       Condition = "Cloudy"
-	ConditionVeryCloudy   Condition = "VeryCloudy"
-	ConditionDrizzle      Condition = "Drizzle"
-	ConditionLightShowers Condition = "LightShowers"
-	ConditionHeavyShowers Condition = "HeavyShowers"
-	ConditionLightSnow    Condition = "LightSnow"
-	ConditionHeavySnow    Condition = "HeavySnow"
-	ConditionMist         Condition = "Mist"
-	ConditionSmoke        Condition = "Smoke"
-	ConditionHaze         Condition = "Haze"
-	ConditionDust         Condition = "Dust"
-	ConditionFog          Condition = "Fog"
-	ConditionSand         Condition = "Sand"
-	ConditionAsh          Condition = "Ash"
-	ConditionSquall       Condition = "Squall"
-	ConditionTornado      Condition = "Tornado"
-)
-
 var directionSymbols = [...]string{"↑", "↗", "→", "↘", "↓", "↙", "←", "↖"}
+
+var translations = map[string]map[string]string{
+	"en": {
+		"City":          "City",
+		"Weather":       "Weather",
+		"Temp":          "Temp",
+		"Wind":          "Wind",
+		"Humidity":      "Humidity",
+		"Precip":        "Precip",
+		"ErrorNetwork":  "Network error",
+		"ErrorNotFound": "City not found",
+		"Usage":         "Usage",
+		"Options":       "Available options",
+		"Provider":      "Weather provider",
+		"Loading":       "Loading...",
+		"Ready":         "Ready",
+		"NoData":        "No data",
+	},
+	"ru": {
+		"City":          "Город",
+		"Weather":       "Погода",
+		"Temp":          "Температура",
+		"Wind":          "Ветер",
+		"Humidity":      "Влажность",
+		"Precip":        "Осадки",
+		"ErrorNetwork":  "Ошибка сети",
+		"ErrorNotFound": "Город не найден",
+		"Usage":         "Использование",
+		"Options":       "Доступные опции",
+		"Provider":      "Провайдер погоды",
+		"Loading":       "Загрузка...",
+		"Ready":         "Готово",
+		"NoData":        "Нет данных",
+	},
+}
+
+func t(key string) string {
+	if val, ok := translations[currentLang][key]; ok {
+		return val
+	}
+	return key
+}
+
+var currentLang = "ru"
+
+func SetLanguage(lang string) {
+	if _, ok := translations[lang]; ok {
+		currentLang = lang
+	}
+}
+
+func AutoSetLanguage(lang string) {
+	if lang == "auto" {
+		if l := strings.ToLower(os.Getenv("LANG")); strings.HasPrefix(l, "ru") {
+			SetLanguage("ru")
+		} else {
+			SetLanguage("en")
+		}
+	} else {
+		SetLanguage(lang)
+	}
+}
 
 func celsiusToFahrenheit(c float64) float64 {
 	return c*9/5 + 32
 }
 
-// getWindDirectionSymbol converts wind degrees to a direction symbol
-func getWindDirectionSymbol(degrees int) string {
-	index := int((float64(degrees)+22.5)/45.0) % 8
-	return directionSymbols[index]
+func getUVDescription(uvIndex float64) string {
+	switch {
+	case uvIndex <= 2:
+		return "Low"
+	case uvIndex <= 5:
+		return "Moderate"
+	case uvIndex <= 7:
+		return "High"
+	case uvIndex <= 10:
+		return "Very High"
+	default:
+		return "Extreme"
+	}
 }
 
-// DisplayWeather renders the weather data with ASCII art
 func DisplayWeather(weather *Weather, config Config) {
-	// Get the main weather condition
-	mainWeather := ConditionUnknown
-	description := "unknown conditions"
-	weatherID := 0
+	mainWeather := "Unknown"
+	description := "unknown"
 	if len(weather.Weather) > 0 {
 		mainWeather = weather.Weather[0].Main
 		description = weather.Weather[0].Description
-		weatherID = weather.Weather[0].ID
 	}
 
-	// Determine units based on config
-	var windSpeedUnits, tempUnit string
-
-	// Convert wind speed based on provider and units
 	windSpeed := weather.Wind.Speed
 	temperature := weather.Main.Temp
+	feelsLike := weather.Main.FeelsLike
+	var tempUnit string
+
+	windSpeedUnits := "m/s"
+
+	if config.Provider == ProviderOpenWeatherMap {
+	} else {
+		windSpeed /= 3.6
+	}
 
 	switch config.Units {
 	case UnitImperial:
-		windSpeedUnits = "mph"
 		tempUnit = "°F"
-
-		// Convert temperature for both providers
 		temperature = celsiusToFahrenheit(temperature)
-
-		// Convert wind speed based on this provider
-		if config.Provider == ProviderOpenWeatherMap {
-			windSpeed *= MpsToMph // m/s to mph
-		} else {
-			windSpeed *= KphToMph // km/h to mph
-		}
-
+		feelsLike = celsiusToFahrenheit(feelsLike)
 	default:
-		windSpeedUnits = "km/h"
 		tempUnit = "°C"
-
-		// Convert wind speed for OpenWeatherMap provider
-		if config.Provider == ProviderOpenWeatherMap {
-			windSpeed *= MpsToKph // m/s to km/h
-		}
 	}
 
-	// Format precipitation info
-	precipitationMM := 0.0
-	if weather.Rain.OneHour > 0 {
-		precipitationMM = weather.Rain.OneHour
+	precipMM := weather.Rain.OneHour + weather.Snow.OneHour
+	if precipMM == 0 && weather.Pop > 0 {
+		precipMM = weather.Pop
 	}
 
 	popPercent := 0
@@ -110,219 +132,380 @@ func DisplayWeather(weather *Weather, config Config) {
 		popPercent = int(math.Round(weather.Pop * 100))
 	}
 
-	labels := make([]string, 0, 6)
-	values := make([]string, 0, cap(labels))
+	labels := []string{}
+	values := []string{}
 
-	// City name display
 	cityName := weather.Name
 	if config.City != "" && cityName == "" {
 		cityName = config.City
 	}
 
-	if config.ShowCityName {
-		if !config.Compact {
-			labels = append(labels, "City")
-			values = append(values, cityName)
-		} else {
-			// In compact mode, we'll just show the city name in the display function
-		}
+	if !config.Compact {
+		displayWeatherHeader(cityName, weather.Timezone, config)
 	}
 
-	// Weather info
+	if config.ShowCityName && !config.Compact {
+		labels = append(labels, t("City"))
+		values = append(values, cityName)
+	}
+
 	if !config.Compact {
-		labels = append(labels, "Weather ")
+		labels = append(labels, "🌤️  "+t("Weather   "))
 		values = append(values, description)
 
-		labels = append(labels, "Temp ")
-		values = append(values, fmt.Sprintf("%.1f%s", temperature, tempUnit))
+		tempStr := fmt.Sprintf("%.1f%s", temperature, tempUnit)
+		if feelsLike != 0 && math.Abs(feelsLike-temperature) > 1 {
+			tempStr += fmt.Sprintf(" (feels %.1f%s)", feelsLike, tempUnit)
+		}
+		labels = append(labels, "🌡️  "+t("Temp      "))
+		values = append(values, tempStr)
 
-		labels = append(labels, "Wind ")
-		values = append(
-			values, fmt.Sprintf("%.1f %s %s", windSpeed, windSpeedUnits, getWindDirectionSymbol(weather.Wind.Deg)),
-		)
+		windStr := fmt.Sprintf("%.1f %s %s", windSpeed, windSpeedUnits, getWindDirectionSymbol(weather.Wind.Deg))
+		if weather.Wind.Gust > 0 && weather.Wind.Gust > windSpeed {
+			gustSpeed := weather.Wind.Gust
 
-		labels = append(labels, "Humidity ")
+			if config.Provider == ProviderOpenWeatherMap {
+			} else {
+				gustSpeed /= 3.6
+			}
+
+			windStr += fmt.Sprintf(" (gusts %.1f)", gustSpeed)
+		}
+		labels = append(labels, "💨 "+t("Wind      "))
+		values = append(values, windStr)
+
+		labels = append(labels, "💧 "+t("Humidity  "))
 		values = append(values, fmt.Sprintf("%d%%", weather.Main.Humidity))
 
-		labels = append(labels, "Precip ")
-		values = append(values, fmt.Sprintf("%.1f mm | %d%%", precipitationMM, popPercent))
-	} else {
-		// Compact mode doesn't use labels in the same way
-		weatherDisplay := description
-		tempDisplay := fmt.Sprintf("%.1f%s", temperature, tempUnit)
-		windDisplay := fmt.Sprintf("%.1f%s %s", windSpeed, windSpeedUnits, getWindDirectionSymbol(weather.Wind.Deg))
-		humidityDisplay := fmt.Sprintf("%d%%", weather.Main.Humidity)
-		precipitationDisplay := fmt.Sprintf("%.1fmm | %d%%", precipitationMM, popPercent)
+		precipStr := fmt.Sprintf("%.1f mm", precipMM)
+		if weather.Rain.OneHour > 0 && weather.Snow.OneHour > 0 {
+			precipStr = fmt.Sprintf("%.1f mm rain, %.1f mm snow", weather.Rain.OneHour, weather.Snow.OneHour)
+		} else if weather.Snow.OneHour > 0 {
+			precipStr = fmt.Sprintf("%.1f mm snow", weather.Snow.OneHour)
+		}
+		if popPercent > 0 {
+			precipStr += fmt.Sprintf(" | %d%%", popPercent)
+		}
+		labels = append(labels, "🌧️  "+t("Precip    "))
+		values = append(values, precipStr)
 
-		// For compact mode, we'll just pass these values directly to the display function
+		if weather.Main.Pressure > 0 {
+			labels = append(labels, "🌀 Pressure  ")
+			values = append(values, fmt.Sprintf("%.0f hPa", weather.Main.Pressure))
+		}
+
+		if weather.UV.Index > 0 {
+			labels = append(labels, "☀️  UV Index  ")
+			uvDesc := getUVDescription(weather.UV.Index)
+			values = append(values, fmt.Sprintf("%.1f (%s)", weather.UV.Index, uvDesc))
+		}
+
+		if weather.Main.Visibility > 0 {
+			visKm := weather.Main.Visibility / 1000
+			if config.Units == UnitImperial {
+				visMiles := visKm * 0.621371
+				labels = append(labels, "👁️  Visibility")
+				values = append(values, fmt.Sprintf("%.1f mi", visMiles))
+			} else {
+				labels = append(labels, "👁️  Visibility")
+				values = append(values, fmt.Sprintf("%.1f km", visKm))
+			}
+		}
+
+		displayWeatherArtAligned(mainWeather, labels, values, config)
+	} else {
+		displayWeatherHeader(cityName, weather.Timezone, config)
 		displayWeatherArtCompact(
 			mainWeather,
-			weatherID,
 			cityName,
-			weatherDisplay,
-			tempDisplay,
-			windDisplay,
-			humidityDisplay,
-			precipitationDisplay,
+			description,
+			temperature,
+			tempUnit,
+			windSpeed,
+			windSpeedUnits,
+			weather.Main.Humidity,
+			precipMM,
+			popPercent,
 			config,
 		)
-		return
 	}
-
-	// For standard mode, display with aligned labels and values
-	displayWeatherArtAligned(mainWeather, weatherID, labels, values, config)
 }
 
-// getColoredWeatherText returns a colored weather text based on the condition
 func getColoredWeatherText(mainWeather, description string) string {
-	text := description
-
-	switch mainWeather {
-	case ConditionClear:
-		return color.YellowString(color.New(color.Bold).Sprintf(text))
-	case ConditionClouds:
-		return color.MagentaString(color.New(color.Bold).Sprintf(text))
-	case ConditionRain:
-		return color.BlueString(color.New(color.Bold).Sprintf(text))
-	case ConditionSnow:
-		return color.CyanString(color.New(color.Bold).Sprintf(text))
-	case ConditionThunderstorm:
-		return color.New(color.Bold, color.BgRed).Sprintf(text)
-	default:
-		return color.RedString(color.New(color.Bold).Sprintf(text))
-	}
+	return color.New(color.Bold, color.FgHiCyan).Sprintf(description)
 }
 
-// displayWeatherArtAligned shows ASCII art with vertically aligned labels and values
-func displayWeatherArtAligned(mainWeather string, weatherID int, labels, values []string, config Config) {
-	// Get the weather icon
-	iconLines := getWeatherIcon(mainWeather, weatherID, config.UseColors)
+func displayWeatherArtAligned(mainWeather string, labels, values []string, config Config) {
+	iconLines := getWeatherIcon(mainWeather, 0, config.UseColors)
 
-	// Find the maximum label length for alignment
 	maxLabelLen := 0
-	for _, label := range labels {
-		if len(label) > maxLabelLen {
-			maxLabelLen = len(label)
+	maxValueLen := 0
+	for i, label := range labels {
+		l := printableWidth(label)
+		if l > maxLabelLen {
+			maxLabelLen = l
+		}
+		v := printableWidth(values[i])
+		if v > maxValueLen {
+			maxValueLen = v
 		}
 	}
+	if maxLabelLen < 14 {
+		maxLabelLen = 14
+	}
+	if maxValueLen < 18 {
+		maxValueLen = 18
+	}
 
-	// Apply colors to values if enabled
 	coloredValues := make([]string, len(values))
 	coloredLabels := make([]string, len(labels))
 	for i, value := range values {
 		if config.UseColors {
-			coloredLabels[i] = color.BlueString(labels[i])
+			switch i {
+			case 1:
+				coloredValues[i] = color.New(color.Bold, color.FgHiYellow).Sprintf(value)
+			case 0:
+				coloredValues[i] = color.New(color.Bold, color.FgHiCyan).Sprintf(value)
+			default:
+				coloredValues[i] = color.New(color.FgCyan).Sprintf(value)
+			}
+			coloredLabels[i] = color.New(color.Bold, color.FgHiWhite).Sprintf(labels[i])
 		} else {
 			coloredLabels[i] = labels[i]
-		}
-
-		if config.UseColors {
-			switch i {
-			case 0: // City
-				coloredValues[i] = color.GreenString(color.New(color.Bold).Sprintf(value))
-			case 1: // Weather description
-				coloredValues[i] = getColoredWeatherText(mainWeather, value)
-			case 2: // Temperature
-				coloredValues[i] = color.RedString(value)
-			case 3: // Wind
-				coloredValues[i] = color.GreenString(value)
-			case 4: // Humidity
-				coloredValues[i] = color.CyanString(value)
-			case 5: // Precipitation
-				parts := strings.Split(value, "|")
-				if len(parts) == 2 {
-					coloredValues[i] = color.BlueString(strings.TrimSpace(parts[0])) + " | " + color.CyanString(strings.TrimSpace(parts[1]))
-				} else {
-					coloredValues[i] = color.BlueString(value)
-				}
-			default:
-				coloredValues[i] = value
-			}
-		} else {
 			coloredValues[i] = value
 		}
 	}
 
-	// Prepare the text lines
-	textLines := make([]string, 0, len(labels)+2)
-	textLines = append(textLines, "") // Empty line to match icon top spacing
-
-	// Add formatted lines with aligned labels and values
+	textLines := make([]string, len(labels))
+	maxTextWidth := 0
 	for i := 0; i < len(labels); i++ {
-		if config.UseColors {
-			formattedLine := fmt.Sprintf("%-*s %s", maxLabelLen, labels[i], values[i])
-			coloredLabel := color.BlueString(labels[i])
-			formattedLine = strings.Replace(formattedLine, labels[i], coloredLabel, 1)
-			formattedLine = strings.Replace(formattedLine, values[i], coloredValues[i], 1)
-			textLines = append(textLines, formattedLine)
-		} else {
-			textLines = append(textLines, fmt.Sprintf("%-*s %s", maxLabelLen, labels[i], values[i]))
+		line := fmt.Sprintf("  %-*s %-*s", maxLabelLen, coloredLabels[i], maxValueLen, coloredValues[i]) // убран разделитель
+		w := printableWidth(line)
+		if w > maxTextWidth {
+			maxTextWidth = w
+		}
+		textLines[i] = line
+	}
+	for i := range textLines {
+		pad := maxTextWidth - printableWidth(textLines[i])
+		if pad > 0 {
+			textLines[i] += strings.Repeat(" ", pad)
 		}
 	}
 
-	textLines = append(textLines, "") // Empty line to match icon bottom spacing
+	iconH := len(iconLines)
+	textH := len(textLines)
+	maxH := iconH
+	if textH > maxH {
+		maxH = textH
+	}
 
-	// Print icon and text lines together
-	for i := 0; i < len(iconLines); i++ {
-		iconLine := iconLines[i]
-		textLine := ""
-		if i < len(textLines) {
-			textLine = textLines[i]
+	iconLinesPadded := make([]string, maxH)
+	textLinesPadded := make([]string, maxH)
+	for i := 0; i < maxH; i++ {
+		if i < iconH {
+			iconLinesPadded[i] = iconLines[i]
+		} else {
+			iconLinesPadded[i] = strings.Repeat(" ", printableWidth(iconLines[0]))
 		}
-		fmt.Printf("%s  %s\n", iconLine, textLine)
+		if i < textH {
+			textLinesPadded[i] = textLines[i]
+		} else {
+			textLinesPadded[i] = strings.Repeat(" ", maxTextWidth)
+		}
+	}
+
+	for i := 0; i < maxH; i++ {
+		fmt.Printf("%s  %s\n", iconLinesPadded[i], textLinesPadded[i])
+	}
+	fmt.Println()
+}
+
+func displayWeatherArtCompact(
+	mainWeather, cityName, description string,
+	temperature float64, tempUnit string,
+	windSpeed float64, windUnit string,
+	humidity int, precipMM float64, popPercent int,
+	config Config,
+) {
+	iconLines := getWeatherIcon(mainWeather, 0, config.UseColors)
+
+	if config.UseColors {
+		if cityName != "" && config.ShowCityName {
+			cityName = color.New(color.Bold, color.FgHiGreen).Sprintf(cityName)
+		}
+		description = getColoredWeatherText(mainWeather, description)
+		temperatureStr := color.New(color.Bold, color.FgHiRed).Sprintf("%.1f%s", temperature, tempUnit)
+		windStr := color.New(color.Bold, color.FgHiGreen).Sprintf("%.1f %s", windSpeed, windUnit)
+		humidityStr := color.New(color.Bold, color.FgHiCyan).Sprintf("%d%%", humidity)
+		precipStr := color.New(color.FgHiBlue).Sprintf("%.1fmm", precipMM) +
+			" | " + color.New(color.FgHiCyan).Sprintf("%d%%", popPercent)
+
+		textLines := []string{}
+		textLines = append(textLines, "")
+		if cityName != "" && config.ShowCityName {
+			textLines = append(textLines, cityName)
+		}
+		textLines = append(
+			textLines,
+			description,
+			temperatureStr,
+			windStr,
+			humidityStr,
+			precipStr,
+		)
+		textLines = append(textLines, "")
+
+		for i := 0; i < len(iconLines); i++ {
+			line := ""
+			if i < len(textLines) {
+				line = textLines[i]
+			}
+			pad := 70 - printableWidth(iconLines[i]+"  "+line)
+			if pad < 0 {
+				pad = 0
+			}
+			fmt.Printf(
+				color.CyanString("┃ ")+"%s  %s%s"+color.CyanString(" ┃\n"),
+				iconLines[i], line, strings.Repeat(" ", pad),
+			)
+		}
+		fmt.Println(color.CyanString("┗" + strings.Repeat("━", 70) + "┛"))
+		fmt.Println()
+	} else {
+		textLines := []string{}
+		textLines = append(textLines, "")
+		if cityName != "" && config.ShowCityName {
+			textLines = append(textLines, cityName)
+		}
+		textLines = append(
+			textLines,
+			description,
+			fmt.Sprintf("%.1f%s", temperature, tempUnit),
+			fmt.Sprintf("%.1f %s", windSpeed, windUnit),
+			fmt.Sprintf("%d%%", humidity),
+			fmt.Sprintf("%.1fmm | %d%%", precipMM, popPercent),
+		)
+		textLines = append(textLines, "")
+
+		for i := 0; i < len(iconLines); i++ {
+			line := ""
+			if i < len(textLines) {
+				line = textLines[i]
+			}
+			fmt.Printf(
+				color.CyanString("┃ ")+"%s  %s"+color.CyanString(" ┃\n"),
+				iconLines[i], line,
+			)
+		}
+		fmt.Println(color.CyanString("┗" + strings.Repeat("━", 70) + "┛"))
+		fmt.Println()
 	}
 }
 
-// displayWeatherArtCompact shows ASCII art with compact formatting
-func displayWeatherArtCompact(
-	mainWeather string, weatherID int, cityName, weatherDisplay,
-	tempDisplay, windDisplay, humidityDisplay, precipDisplay string, config Config,
-) {
+func displayWeatherHeader(cityName string, timezone string, config Config) {
+	var currentTime time.Time
 
-	// Get the weather icon
-	iconLines := getWeatherIcon(mainWeather, weatherID, config.UseColors)
-
-	// Apply colors if enabled
-	if config.UseColors {
-		if cityName != "" && config.ShowCityName {
-			cityName = color.GreenString(color.New(color.Bold).Sprintf(cityName))
-		}
-		weatherDisplay = getColoredWeatherText(mainWeather, weatherDisplay)
-		tempDisplay = color.RedString(tempDisplay)
-		windDisplay = color.GreenString(windDisplay)
-		humidityDisplay = color.CyanString(humidityDisplay)
-
-		parts := strings.Split(precipDisplay, "|")
-		if len(parts) == 2 {
-			precipDisplay = color.BlueString(strings.TrimSpace(parts[0])) + " | " + color.CyanString(strings.TrimSpace(parts[1]))
+	if timezone != "" {
+		loc, err := time.LoadLocation(timezone)
+		if err != nil {
+			currentTime = time.Now()
 		} else {
-			precipDisplay = color.BlueString(precipDisplay)
+			currentTime = time.Now().In(loc)
+		}
+	} else {
+		currentTime = time.Now()
+	}
+
+	headerLine := color.CyanString("┏" + strings.Repeat("━", 70) + "┓")
+	footerLine := color.CyanString("┗" + strings.Repeat("━", 70) + "┛")
+
+	locationStr := color.New(color.Bold, color.FgHiRed).Sprintf("📍 %s", cityName)
+	var timeStr string
+	if timezone != "" {
+		timeStr = color.New(color.Bold, color.FgHiWhite).Sprintf(
+			"🕐 %s", currentTime.Format("15:04, 2 Jan 2006 MST"),
+		)
+	} else {
+		timeStr = color.New(color.Bold, color.FgHiWhite).Sprintf(
+			"🕐 %s", currentTime.Format("15:04, 2 Jan 2006"),
+		)
+	}
+
+	totalWidth := 70
+	locationLen := printableWidth(locationStr)
+	timeLen := printableWidth(timeStr)
+	spacesNeeded := totalWidth - locationLen - timeLen
+	if spacesNeeded < 1 {
+		spacesNeeded = 1
+	}
+
+	headerContent := locationStr + strings.Repeat(" ", spacesNeeded) + timeStr
+	fmt.Println(headerLine)
+	fmt.Printf("%s%s%s\n", color.CyanString("┃ "), headerContent, color.CyanString("   ┃"))
+	fmt.Println(footerLine)
+	fmt.Println()
+}
+
+func stripAnsi(str string) string {
+	plain := ""
+	inSeq := false
+	for i := 0; i < len(str); i++ {
+		if str[i] == '\x1b' {
+			inSeq = true
+		} else if inSeq && str[i] == 'm' {
+			inSeq = false
+			continue
+		}
+		if !inSeq {
+			plain += string(str[i])
 		}
 	}
+	return plain
+}
 
-	// Prepare the text lines
-	textLines := make([]string, 0, 5)
-	textLines = append(textLines, "") // Empty line to match icon top spacing
-
-	if cityName != "" && config.ShowCityName {
-		textLines = append(textLines, cityName)
-	}
-
-	textLines = append(textLines, weatherDisplay, tempDisplay, windDisplay, humidityDisplay)
-
-	if precipDisplay != "" {
-		textLines = append(textLines, precipDisplay)
-	}
-
-	textLines = append(textLines, "") // Empty line to match icon bottom spacing
-
-	// Print icon and text lines together
-	for i := 0; i < len(iconLines); i++ {
-		iconLine := iconLines[i]
-		textLine := ""
-		if i < len(textLines) {
-			textLine = textLines[i]
+func printableWidth(str string) int {
+	plain := stripAnsi(str)
+	width := 0
+	for _, r := range plain {
+		switch {
+		case r >= 0x1F300 && r <= 0x1FAFF:
+			width += 2
+		case r == '\t':
+			width += 4
+		default:
+			width++
 		}
-		fmt.Printf("%s  %s\n", iconLine, textLine)
 	}
+	return width
+}
+
+// Пример использования локализации для ошибок, help и статусов
+func PrintErrorNetwork() {
+	fmt.Println(color.New(color.FgRed).Sprintf(t("ErrorNetwork")))
+}
+
+func PrintErrorNotFound() {
+	fmt.Println(color.New(color.FgRed).Sprintf(t("ErrorNotFound")))
+}
+
+func PrintUsage() {
+	fmt.Println(color.New(color.FgHiWhite).Sprintf(t("Usage") + ": stormy [options]"))
+	fmt.Println(color.New(color.FgHiWhite).Sprintf(t("Options") + ": --city, --lang, --provider, ..."))
+}
+
+func PrintProviderInfo() {
+	fmt.Println(color.New(color.FgHiCyan).Sprintf(t("Provider") + ": OpenWeatherMap, ..."))
+}
+
+func PrintLoading() {
+	fmt.Println(color.New(color.FgHiYellow).Sprintf(t("Loading")))
+}
+
+func PrintReady() {
+	fmt.Println(color.New(color.FgHiGreen).Sprintf(t("Ready")))
+}
+
+func PrintNoData() {
+	fmt.Println(color.New(color.FgHiRed).Sprintf(t("NoData")))
 }

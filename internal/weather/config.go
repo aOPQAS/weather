@@ -8,11 +8,17 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
 
-// Config holds the application configuration
+var providers = [...]string{
+	ProviderOpenMeteo,
+	ProviderOpenWeatherMap,
+	ProviderYandexWeather,
+}
+
 type Config struct {
 	Provider     string `toml:"provider"`
 	ApiKey       string `toml:"api_key"`
@@ -22,12 +28,18 @@ type Config struct {
 	UseColors    bool   `toml:"use_colors"`
 	LiveMode     bool   `toml:"live_mode"`
 	Compact      bool   `toml:"compact"`
+
+	Advanced AdvancedConfig `toml:"advanced"`
 }
 
-// Flags holds command line flags
 type Flags struct {
-	City, Units            string
-	Compact, Help, Version bool
+	City, Units                                       string
+	Compact, Help, Version, ClearCache, ListProviders bool
+	ShowConfig, ShowCacheStats                        bool
+	CacheTTL                                          string
+	Search                                            string
+	Plot                                              string
+	Lang                                              string // new: language override
 }
 
 const (
@@ -37,7 +49,6 @@ const (
 
 var validUnits = [...]string{UnitMetric, UnitImperial}
 
-// DefaultConfig returns a new Config with default values
 func DefaultConfig() Config {
 	return Config{
 		Provider:     ProviderOpenMeteo,
@@ -48,15 +59,14 @@ func DefaultConfig() Config {
 		UseColors:    true,
 		LiveMode:     false,
 		Compact:      false,
+		Advanced:     DefaultAdvancedConfig(),
 	}
 }
 
-// GetConfigPath returns the path to the config file following XDG Base Directory Specification
 func GetConfigPath() string {
 	var configDir string
 
 	if runtime.GOOS == "windows" {
-		// Windows: Use AppData directory
 		dir, err := os.UserConfigDir()
 		if err != nil {
 			_, _ = fmt.Fprintln(os.Stderr, "Failed to get config directory:", err)
@@ -68,13 +78,10 @@ func GetConfigPath() string {
 		}
 		configDir = filepath.Join(dir, "stormy")
 	} else {
-		// Linux/macOS: Follow XDG Base Directory Specification
 		xdgConfigHome := os.Getenv("XDG_CONFIG_HOME")
 		if xdgConfigHome != "" {
-			// Use XDG_CONFIG_HOME if set
 			configDir = filepath.Join(xdgConfigHome, "stormy")
 		} else {
-			// Fall back to ~/.config/stormy
 			homeDir, err := os.UserHomeDir()
 			if err != nil {
 				_, _ = fmt.Fprintln(os.Stderr, "Failed to get home directory:", err)
@@ -87,12 +94,10 @@ func GetConfigPath() string {
 	return filepath.Join(configDir, "stormy.toml")
 }
 
-// ValidateConfig checks if the config is valid
 func ValidateConfig(config *Config) {
 	const defaultProvider = ProviderOpenMeteo
 	const defaultUnit = UnitMetric
 
-	// Validate provider
 	if !slices.Contains(providers[:], config.Provider) {
 		_, _ = fmt.Fprintf(
 			os.Stderr, "Warning: Invalid provider in config. Using '%s' as default.\n", defaultProvider,
@@ -100,19 +105,16 @@ func ValidateConfig(config *Config) {
 		config.Provider = defaultProvider
 	}
 
-	// Validate units
 	if !slices.Contains(validUnits[:], config.Units) {
 		_, _ = fmt.Fprintf(os.Stderr, "Warning: Invalid units in config. Using '%s' as default.\n", defaultUnit)
 		config.Units = defaultUnit
 	}
 
-	// Validate API key requirement
 	if config.Provider == ProviderOpenWeatherMap && config.ApiKey == "" {
 		_, _ = fmt.Fprintf(os.Stderr, "Warning: 'api_key' is required for %s provider.\n", ProviderOpenWeatherMap)
 	}
 }
 
-// ReadConfig reads/creates the config file and returns the configuration
 func ReadConfig() Config {
 	configPath := GetConfigPath()
 	defaultConfig := DefaultConfig()
@@ -120,27 +122,24 @@ func ReadConfig() Config {
 		return defaultConfig
 	}
 
-	// Create the directory if it doesn't exist
 	configDir := filepath.Dir(configPath)
 	if _, err := os.Stat(configDir); os.IsNotExist(err) {
-		if err = os.MkdirAll(configDir, 0755); err != nil {
+		if err = os.MkdirAll(configDir, 0750); err != nil { // G301: 0750 вместо 0755
 			_, _ = fmt.Fprintln(os.Stderr, "Failed to create config directory:", err)
 			return defaultConfig
 		}
 	}
 
-	// Check if the config file exists
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
-		// Create default config
-		var file *os.File
-		file, err = os.Create(configPath)
+		file, err := os.Create(configPath) // #nosec G304
 		if err != nil {
 			_, _ = fmt.Fprintln(os.Stderr, "Failed to create config file:", err)
 			return defaultConfig
 		}
-		defer func(f *os.File) {
-			_ = f.Close()
-		}(file)
+		defer func() {
+			if err := file.Close(); err != nil {
+			}
+		}()
 
 		if err = toml.NewEncoder(file).Encode(defaultConfig); err != nil {
 			_, _ = fmt.Fprintln(os.Stderr, "Failed to write default config:", err)
@@ -152,9 +151,8 @@ func ReadConfig() Config {
 		return defaultConfig
 	}
 
-	// Read existing config
 	var config Config
-	data, err := os.ReadFile(configPath)
+	data, err := os.ReadFile(configPath) // #nosec G304
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "Failed to read config file:", err)
 		return defaultConfig
@@ -162,76 +160,48 @@ func ReadConfig() Config {
 
 	if err = toml.Unmarshal(data, &config); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "Failed to parse config file, using defaults with available values:", err)
-
-		// Try to load partial config
-		var partialConfig map[string]any
-
-		if err = toml.Unmarshal(data, &partialConfig); err == nil {
-			// Apply any valid values from partial config
-			if provider, ok := partialConfig["provider"].(string); ok {
-				defaultConfig.Provider = provider
-			}
-			if apiKey, ok := partialConfig["api_key"].(string); ok {
-				defaultConfig.ApiKey = apiKey
-			}
-			if city, ok := partialConfig["city"].(string); ok {
-				defaultConfig.City = city
-			}
-			if units, ok := partialConfig["units"].(string); ok {
-				defaultConfig.Units = units
-			}
-			if showCityName, ok := partialConfig["showcityname"].(bool); ok {
-				defaultConfig.ShowCityName = showCityName
-			}
-			if useColors, ok := partialConfig["use_colors"].(bool); ok {
-				defaultConfig.UseColors = useColors
-			}
-			if liveMode, ok := partialConfig["live_mode"].(bool); ok {
-				defaultConfig.LiveMode = liveMode
-			}
-			if compact, ok := partialConfig["compact"].(bool); ok {
-				defaultConfig.Compact = compact
-			}
-		}
-
-		// Write corrected config back
-		var file *os.File
-		file, err = os.Create(configPath)
-		if err != nil {
-			_, _ = fmt.Fprintln(os.Stderr, "Failed to update config file:", err)
-			return defaultConfig
-		}
-		defer func(f *os.File) {
-			_ = f.Close()
-		}(file)
-
-		if err = toml.NewEncoder(file).Encode(defaultConfig); err != nil {
-			_, _ = fmt.Fprintln(os.Stderr, "Failed to write merged config:", err)
-		}
-
 		config = defaultConfig
 	}
 
-	// Validate configuration
-	ValidateConfig(&config)
+	if config.Advanced.Cache.TTL == 0 {
+		config.Advanced = DefaultAdvancedConfig()
+	}
 
+	ValidateConfig(&config)
 	return config
 }
 
-// ParseFlags parses command line flags
-func ParseFlags() (flags Flags) {
+func ParseFlags() Flags {
+	var flags Flags
+
 	flag.StringVar(&flags.City, "city", "", "City to get weather for")
 	flag.StringVar(&flags.Units, "units", "", fmt.Sprintf("Units (%s)", strings.Join(validUnits[:], ", ")))
 	flag.BoolVar(&flags.Compact, "compact", false, "Compact display mode")
+	flag.BoolVar(&flags.ClearCache, "clear-cache", false, "Clear weather data cache")
+	flag.BoolVar(&flags.ListProviders, "list-providers", false, "List available weather providers")
+	flag.BoolVar(&flags.ShowConfig, "show-config", false, "Show current configuration")
+	flag.BoolVar(&flags.ShowCacheStats, "cache-stats", false, "Show cache statistics")
+	flag.StringVar(&flags.CacheTTL, "cache-ttl", "", "Cache TTL duration (e.g., 15m, 1h)")
 	flag.BoolVar(&flags.Help, "help", false, "Show help")
 	flag.BoolVar(&flags.Version, "version", false, "Show version information")
+	flag.StringVar(&flags.Search, "search", "", "Search for city names by prefix (autocomplete)")
+	flag.StringVar(&flags.Plot, "plot", "", "Plot weather data as ASCII graph (temp, wind, precip)")
+	flag.StringVar(&flags.Lang, "lang", "", "Language for interface (en, ru, auto)")
 
-	// Add usage information
 	flag.Usage = func() {
 		_, _ = fmt.Fprintf(os.Stderr, "Usage: %s [options]\n\n", os.Args[0])
 		_, _ = fmt.Fprintln(os.Stderr, "Options:")
 		flag.PrintDefaults()
 		_, _ = fmt.Fprintln(os.Stderr, "\nConfig file is located at:", GetConfigPath())
+		_, _ = fmt.Fprintln(os.Stderr, "\nSupported providers:")
+		for _, provider := range providers {
+			_, _ = fmt.Fprintf(os.Stderr, "  - %s\n", provider)
+		}
+		_, _ = fmt.Fprintln(os.Stderr, "\nExamples:")
+		_, _ = fmt.Fprintf(os.Stderr, "  %s --city \"New York\"\n", os.Args[0])
+		_, _ = fmt.Fprintf(os.Stderr, "  %s --city \"London\" --units imperial\n", os.Args[0])
+		_, _ = fmt.Fprintf(os.Stderr, "  %s --list-providers\n", os.Args[0])
+		_, _ = fmt.Fprintf(os.Stderr, "  %s --show-config\n", os.Args[0])
 	}
 
 	flag.Parse()
@@ -241,11 +211,25 @@ func ParseFlags() (flags Flags) {
 		os.Exit(0)
 	}
 
-	return
+	if flags.ListProviders {
+		ShowProviders()
+		os.Exit(0)
+	}
+
+	if flags.ShowCacheStats {
+		ShowCacheStats()
+		os.Exit(0)
+	}
+
+	return flags
 }
 
-// ApplyFlags applies command line flags to the config
 func ApplyFlags(config *Config, flags Flags) {
+	if flags.ShowConfig {
+		ShowConfigInfo(*config)
+		os.Exit(0)
+	}
+
 	if flags.City != "" {
 		config.City = flags.City
 	}
@@ -255,5 +239,15 @@ func ApplyFlags(config *Config, flags Flags) {
 	}
 	if flags.Compact {
 		config.Compact = true
+	}
+	if flags.CacheTTL != "" {
+		if duration, err := time.ParseDuration(flags.CacheTTL); err == nil {
+			config.Advanced.Cache.TTL = duration
+		}
+	}
+	if flags.ClearCache {
+		UpdateGlobalProviderManager(*config)
+		globalProviderManager.cache.Clear()
+		fmt.Println("Cache cleared successfully")
 	}
 }

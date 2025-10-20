@@ -1,29 +1,20 @@
 package weather
 
-import (
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"net/http"
-	"net/url"
-	"strings"
-)
-
 const (
 	ProviderOpenWeatherMap = "OpenWeatherMap"
 	ProviderOpenMeteo      = "OpenMeteo"
+	ProviderYandexWeather  = "YandexWeather"
 )
-
-var providers = [...]string{ProviderOpenWeatherMap, ProviderOpenMeteo}
-
-var ErrUnsupportedQuery = errors.New("unsupported query")
 
 type GeoResult struct {
 	ID        int     `json:"id"`
 	Name      string  `json:"name"`
 	Latitude  float64 `json:"latitude"`
 	Longitude float64 `json:"longitude"`
+	Country   string  `json:"country"`
+	Admin1    string  `json:"admin1"`
+	Admin2    string  `json:"admin2"`
+	Timezone  string  `json:"timezone"`
 }
 
 type GeoResponse struct {
@@ -34,14 +25,24 @@ type OpenMeteoWeather struct {
 	Latitude  float64 `json:"latitude"`
 	Longitude float64 `json:"longitude"`
 	Current   struct {
-		Time               string  `json:"time"`
-		Interval           int     `json:"interval"`
-		Temperature2m      float64 `json:"temperature_2m"`
-		WeatherCode        int     `json:"weather_code"`
-		Precipitation      float64 `json:"precipitation"`
-		RelativeHumidity2m int     `json:"relative_humidity_2m"`
-		WindSpeed10m       float64 `json:"wind_speed_10m"`
-		WindDirection10m   int     `json:"wind_direction_10m"`
+		Time                string  `json:"time"`
+		Interval            int     `json:"interval"`
+		Temperature2m       float64 `json:"temperature_2m"`
+		ApparentTemperature float64 `json:"apparent_temperature"`
+		WeatherCode         int     `json:"weather_code"`
+		Precipitation       float64 `json:"precipitation"`
+		Rain                float64 `json:"rain"`
+		Showers             float64 `json:"showers"`
+		Snowfall            float64 `json:"snowfall"`
+		RelativeHumidity2m  int     `json:"relative_humidity_2m"`
+		WindSpeed10m        float64 `json:"wind_speed_10m"`
+		WindDirection10m    int     `json:"wind_direction_10m"`
+		WindGusts10m        float64 `json:"wind_gusts_10m"`
+		SurfacePressure     float64 `json:"surface_pressure"`
+		CloudCover          int     `json:"cloud_cover"`
+		Visibility          float64 `json:"visibility"`
+		UvIndex             float64 `json:"uv_index"`
+		IsDay               int     `json:"is_day"`
 	} `json:"current"`
 }
 
@@ -104,237 +105,60 @@ type OpenWeatherMapWeather struct {
 	Cod           int    `json:"cod"`
 }
 
-// Weather holds the weather data returned by the API
+type YandexWeather struct {
+	Now  int `json:"now"`
+	Fact struct {
+		Temp      int     `json:"temp"`
+		FeelsLike int     `json:"feels_like"`
+		Condition string  `json:"condition"`
+		WindSpeed float64 `json:"wind_speed"`
+		WindDir   string  `json:"wind_dir"`
+		Humidity  int     `json:"humidity"`
+		PrecMm    float64 `json:"prec_mm"`
+	} `json:"fact"`
+	Info struct {
+		Tzinfo struct {
+			Offset int `json:"offset"`
+		} `json:"tzinfo"`
+	} `json:"info"`
+}
+
 type Weather struct {
 	Weather []struct {
-		ID                int
-		Main, Description string
+		ID          int
+		Main        string
+		Description string
 	}
 	Main struct {
-		Temp     float64
-		Humidity int
+		Temp       float64
+		FeelsLike  float64
+		TempMin    float64
+		TempMax    float64
+		Pressure   float64
+		Humidity   int
+		Visibility float64
 	}
 	Wind struct {
 		Speed float64
 		Deg   int
+		Gust  float64
 	}
 	Rain struct {
+		OneHour float64
+	}
+	Snow struct {
 		OneHour float64
 	}
 	Clouds struct {
 		All int
 	}
-	Pop  float64
-	Name string
-	Dt   int64
-}
-
-func fetchAndUnmarshal[T any](u string, args ...any) (out T, err error) {
-	var resp *http.Response
-	resp, err = http.Get(fmt.Sprintf(u, args...))
-	if err != nil {
-		return
+	UV struct {
+		Index float64
 	}
-	defer func(body io.ReadCloser) {
-		_ = body.Close()
-	}(resp.Body)
-
-	if resp.StatusCode == http.StatusUnauthorized {
-		err = fmt.Errorf("invalid API key - please check your configuration")
-		return
-	} else if resp.StatusCode == http.StatusNotFound {
-		err = fmt.Errorf("no data found - please check your input")
-		return
-	} else if resp.StatusCode != http.StatusOK {
-		err = fmt.Errorf("API returned status code %d", resp.StatusCode)
-		return
-	}
-
-	err = json.NewDecoder(resp.Body).Decode(&out)
-	return
-}
-
-func GetFirstGeoResult(encodedCity string) (*GeoResult, error) {
-	geo, err := fetchAndUnmarshal[GeoResponse](
-		"https://geocoding-api.open-meteo.com/v1/search?name=%s&count=1", encodedCity,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(geo.Results) == 0 {
-		return nil, fmt.Errorf("no results found for city query \"%s\"", encodedCity)
-	}
-
-	return &geo.Results[0], nil
-}
-
-func CodeToSentence(code int) string {
-	switch code {
-	case 0, 1, 2, 3:
-		return ConditionClear
-	case 45, 48, 51, 53, 55, 56, 57:
-		return ConditionClouds
-	case 61, 63, 65, 66, 67:
-		return ConditionRain
-	case 71, 73, 75, 77:
-		return ConditionSnow
-	case 80, 81, 82:
-		return ConditionRain
-	case 85, 86:
-		return ConditionSnow
-	case 95, 96, 99:
-		return ConditionThunderstorm
-	default:
-		return "Unknown weather code"
-	}
-}
-
-func ConvertOpenMeteoToWeather(om OpenMeteoWeather, cityName string) Weather {
-	return Weather{
-		Weather: []struct {
-			ID          int
-			Main        string
-			Description string
-		}{
-			{
-				ID:          om.Current.WeatherCode,
-				Main:        CodeToSentence(om.Current.WeatherCode),
-				Description: CodeToSentence(om.Current.WeatherCode),
-			},
-		},
-		Main: struct {
-			Temp     float64
-			Humidity int
-		}{
-			Temp:     om.Current.Temperature2m,
-			Humidity: om.Current.RelativeHumidity2m,
-		},
-		Wind: struct {
-			Speed float64
-			Deg   int
-		}{
-			Speed: om.Current.WindSpeed10m,
-			Deg:   om.Current.WindDirection10m,
-		},
-		Rain: struct {
-			OneHour float64
-		}{
-			OneHour: om.Current.Precipitation,
-		},
-		Clouds: struct {
-			All int
-		}{
-			All: 0, // Not provided by Open-Meteo
-		},
-		Pop:  0, // Not provided by Open-Meteo
-		Name: cityName,
-		Dt:   0, // You could parse om.Current.Time to a Unix timestamp if needed
-	}
-}
-
-func ConvertOpenWeatherMapToWeather(om OpenWeatherMapWeather, cityName string) Weather {
-	return Weather{
-		Weather: []struct {
-			ID          int
-			Main        string
-			Description string
-		}(om.Weather),
-		Main: struct {
-			Temp     float64
-			Humidity int
-		}{
-			Temp:     om.Main.Temperature,
-			Humidity: om.Main.Humidity,
-		},
-		Wind: struct {
-			Speed float64
-			Deg   int
-		}{
-			Speed: om.Wind.Speed,
-			Deg:   om.Wind.Degrees,
-		},
-		Rain: struct {
-			OneHour float64
-		}{
-			OneHour: om.Rain.Precipitations,
-		},
-		Clouds: struct {
-			All int
-		}{
-			All: om.Clouds.All,
-		},
-		Pop:  0, // Not provided (anymore) by OpenWeatherMap
-		Name: cityName,
-		Dt:   int64(om.CalculationDate),
-	}
-}
-
-func FetchWeatherOpenMeteo(config Config) (*Weather, error) {
-	// URL-encode the city name before passing to geocoding
-	encodedCity := url.QueryEscape(config.City)
-
-	cityGeo, err := GetFirstGeoResult(encodedCity)
-	if err != nil {
-		if strings.Contains(config.City, " ") || strings.Contains(config.City, ",") {
-			return nil, fmt.Errorf("geocoding failed - %w: %w", ErrUnsupportedQuery, err)
-		}
-		return nil, fmt.Errorf("geocoding failed: %w", err)
-	}
-
-	openMeteoWeather, err := fetchAndUnmarshal[OpenMeteoWeather](
-		"https://api.open-meteo.com/v1/forecast?latitude=%f&longitude=%f&current=temperature_2m,weather_code,precipitation,relative_humidity_2m,wind_speed_10m,wind_direction_10m&wind_speed_unit=kmh&temperature_unit=celsius",
-		cityGeo.Latitude,
-		cityGeo.Longitude,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch or decode data: %w", err)
-	}
-
-	weather := ConvertOpenMeteoToWeather(openMeteoWeather, cityGeo.Name)
-
-	return &weather, nil
-}
-
-func FetchWeatherOpenWeatherMap(config Config) (*Weather, error) {
-	// URL encode the city parameter
-	encodedCity := url.QueryEscape(config.City)
-
-	// Geocoding
-	geoResult, err := fetchAndUnmarshal[[]OpenWeatherMapGeolocationResult](
-		"https://api.openweathermap.org/geo/1.0/direct?q=%s&limit=1&appid=%s",
-		encodedCity,
-		config.ApiKey,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch or decode data for geocoding: %w", err)
-	}
-
-	if len(geoResult) == 0 {
-		return nil, fmt.Errorf("no results found for city %s", config.City)
-	}
-
-	// Actual weather
-	openWeatherMapWeather, err := fetchAndUnmarshal[OpenWeatherMapWeather](
-		"https://api.openweathermap.org/data/2.5/weather?lat=%f&lon=%f&units=metric&appid=%s",
-		geoResult[0].Latitude,
-		geoResult[0].Longitude,
-		config.ApiKey,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch or decode data: %w", err)
-	}
-
-	weather := ConvertOpenWeatherMapToWeather(openWeatherMapWeather, geoResult[0].City)
-
-	return &weather, nil
-}
-
-// FetchWeather fetches weather data from the configured provider
-func FetchWeather(config Config) (*Weather, error) {
-	if config.Provider == ProviderOpenMeteo {
-		return FetchWeatherOpenMeteo(config)
-	} else {
-		return FetchWeatherOpenWeatherMap(config)
-	}
+	Pop      float64
+	Name     string
+	Country  string
+	Timezone string
+	Dt       int64
+	IsDay    bool
 }

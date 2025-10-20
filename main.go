@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -14,7 +13,6 @@ import (
 	"golang.org/x/term"
 )
 
-// version is set during build time using -ldflags
 var version = "dev"
 
 func init() {
@@ -22,7 +20,6 @@ func init() {
 	signal.Notify(c, os.Interrupt, syscall.SIGTERM, syscall.SIGQUIT)
 	go func() {
 		stop := <-c
-		// reset cursor visibility for live mode
 		_, _ = ansi.Print("\x1b[?25h")
 		switch stop {
 		case os.Interrupt, syscall.SIGTERM:
@@ -48,12 +45,12 @@ func listenForQuit(stop chan struct{}) {
 	defer func(fd int, state *term.State) {
 		_ = term.Restore(fd, state)
 		if shouldExit {
-			_, _ = ansi.Print("\x1b[?25h") // restore cursor
+			_, _ = ansi.Print("\x1b[?25h")
 			fmt.Printf("\n\n[%s] Stopping now, bye!\n", color.New(color.FgGreen).SprintFunc()("✓"))
 			os.Exit(0)
 		}
 		if shouldInterrupt {
-			_, _ = ansi.Print("\x1b[?25h") // restore cursor
+			_, _ = ansi.Print("\x1b[?25h")
 			_, _ = fmt.Fprintf(
 				os.Stderr, "\n\n[%s] Program interrupted. Bye!\n", color.New(color.FgRed).SprintFunc()("x"),
 			)
@@ -86,78 +83,138 @@ func listenForQuit(stop chan struct{}) {
 }
 
 func main() {
-	// Parse command line flags
 	flags := weather.ParseFlags()
 
-	// Handle version flag
+	// Determine language: --lang flag > system autodetect
+	// (lang is not used for plot titles anymore, so remove unused code)
+	// Установка языка интерфейса: --lang > auto (по системе)
+	lang := flags.Lang
+	if lang == "" {
+		lang = "auto"
+	}
+	weather.AutoSetLanguage(lang)
+
 	if flags.Version {
 		fmt.Printf("stormy version %s\n", version)
 		os.Exit(0)
 	}
 
-	// Read/create config
 	config := weather.ReadConfig()
-
-	// Override config with command line flags if provided
 	weather.ApplyFlags(&config, flags)
 
-	// Check if the city is set
+	if flags.ClearCache {
+		os.Exit(0)
+	}
+
+	if flags.Search != "" {
+		if config.ApiKey == "" {
+			weather.PrintErrorNetwork()
+			os.Exit(1)
+		}
+		results, err := weather.SearchCities(flags.Search, config.ApiKey)
+		if err != nil {
+			weather.PrintErrorNetwork()
+			os.Exit(1)
+		}
+		if len(results) == 0 {
+			weather.PrintNoData()
+			os.Exit(0)
+		}
+		weather.PrintReady()
+		fmt.Println("Matching cities:")
+		for _, city := range results {
+			line := city.Name
+			if city.State != "" {
+				line += ", " + city.State
+			}
+			line += ", " + city.Country
+			fmt.Printf("- %s (lat: %.2f, lon: %.2f)\n", line, city.Lat, city.Lon)
+		}
+		os.Exit(0)
+	}
+
 	if config.City == "" {
-		_, _ = fmt.Fprintln(os.Stderr, "Error: City must be set in the config file or via command line flags")
-		_, _ = fmt.Fprintln(os.Stderr, "Config file location:", weather.GetConfigPath())
-		_, _ = fmt.Fprintf(os.Stderr, "Run '%s --help' for usage information.\n", os.Args[0])
+		weather.PrintLoading()
+		city, country, err := weather.GetCityByIP()
+		if err != nil {
+			weather.PrintErrorNetwork()
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "Detected location: %s, %s\n", city, country)
+		config.City = city
+	}
+
+	if err := weather.ValidateCity(config.City); err != nil {
+		weather.PrintErrorNotFound()
+		if suggestions := weather.SuggestSimilarCities(config.City); len(suggestions) > 0 {
+			fmt.Fprintln(os.Stderr, "Did you mean:")
+			for _, suggestion := range suggestions {
+				fmt.Fprintf(os.Stderr, "  %s\n", suggestion)
+			}
+		}
 		os.Exit(1)
 	}
 
-	// Check if the API key and city are set
-	if config.Provider == weather.ProviderOpenWeatherMap && config.ApiKey == "" {
-		_, _ = fmt.Fprintf(
-			os.Stderr, "Error: API key must be set in the config file when using %s\n",
-			weather.ProviderOpenWeatherMap,
-		)
-		_, _ = fmt.Fprintln(os.Stderr, "Get your API key from https://openweathermap.org/api")
-		_, _ = fmt.Fprintln(os.Stderr, "Config file location:", weather.GetConfigPath())
-		_, _ = fmt.Fprintf(os.Stderr, "Run '%s --help' for usage information.\n", os.Args[0])
+	if flags.Plot != "" {
+		weather.PrintLoading()
+		forecast, err := weather.FetchOpenMeteoForecast(config.City)
+		if err != nil {
+			weather.PrintErrorNetwork()
+			os.Exit(1)
+		}
+		var values []float64
+		var unit, title string
+		var labels []string
+		switch flags.Plot {
+		case "temp", "temperature":
+			values = forecast.Hourly.Temperature
+			unit = "°C"
+			title = fmt.Sprintf("Temperature for %s (next 24h)", config.City)
+		case "wind":
+			values = forecast.Hourly.Wind
+			unit = "m/s"
+			title = fmt.Sprintf("Wind speed for %s (next 24h)", config.City)
+		case "precip":
+			values = forecast.Hourly.Precip
+			unit = "mm"
+			title = fmt.Sprintf("Precipitation for %s (next 24h)", config.City)
+		default:
+			fmt.Fprintf(os.Stderr, "Unknown plot type: %s\n", flags.Plot)
+			os.Exit(1)
+		}
+		for i := 0; i < len(forecast.Hourly.Time) && i < len(values); i += 3 {
+			labels = append(labels, forecast.Hourly.Time[i][11:16])
+		}
+		var plotVals []float64
+		for i := 0; i < len(values); i += 3 {
+			plotVals = append(plotVals, values[i])
+		}
+		weather.PlotASCIIBarChart(title, plotVals, unit, labels, "")
+		os.Exit(0)
 	}
 
 	fetchAndDisplay(config, false)
 }
 
-// fetchAndDisplay fetches weather data and displays it according to the given configuration.
-// clearDisplay determines whether the screen should be cleared before displaying updated information.
 func fetchAndDisplay(config weather.Config, clearDisplay bool) {
-	// Fetch weather data
 	weatherData, err := weather.FetchWeather(config)
 	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "Failed to fetch weather data: %v\n", err)
-		if errors.Is(err, weather.ErrUnsupportedQuery) {
-			_, _ = fmt.Fprintf(
-				os.Stderr, "Detailed queries are not supported by %s, try using other providers.\n",
-				weather.ProviderOpenMeteo,
-			)
-		} else {
-			_, _ = fmt.Fprintln(os.Stderr, "Please check your internet connection and API key.")
-		}
+		weather.PrintErrorNetwork()
 		os.Exit(1)
 	}
 
-	// Clear screen in live mode
 	if clearDisplay {
-		_, _ = ansi.Printf("\x1b[%dA\x1b[J", 7) // maximum number of displayed lines
+		_, _ = ansi.Printf("\x1b[%dA\x1b[J", 7)
 	}
 
-	// Display the weather
 	weather.DisplayWeather(weatherData, config)
 
-	// Loop in live mode
 	if !config.LiveMode {
 		return
 	}
 	if !clearDisplay {
-		// hide cursor on live mode startup
 		_, _ = ansi.Print("\x1b[?25l")
 	}
-	// handle q press
 	stop := make(chan struct{})
 	go listenForQuit(stop)
 	time.Sleep(15 * time.Second)

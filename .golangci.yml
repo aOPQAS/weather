@@ -1,0 +1,40 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - misspell
+    - gocritic
+    - unconvert
+    - nilerr
+    - bodyclose
+    - gosec
+    - goconst
+    - depguard
+    - dupl
+    - nestif
+    - lll
+  disable:
+    - unused
+    - revive
+
+  settings:
+    depguard:
+      rules:
+        main:
+          allow:
+            - $gostd
+            - github.com
+            - firebase.google.com
+            - google.golang.org
+            - telebon_api
+
+issues:
+  max-issues-per-linter: 500
+  max-same-issues: 100

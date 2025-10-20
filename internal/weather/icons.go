@@ -1,7 +1,6 @@
 package weather
 
 var (
-	// icon base monochrome icons with consistent 7-line height (top/bottom padding)
 	icon = map[string][]string{
 		ConditionUnknown: {
 			"             ",
@@ -9,7 +8,7 @@ var (
 			"     __)     ",
 			"    (        ",
 			"     `-’     ",
-			"      •      ",
+			"      ?      ",
 			"             ",
 		},
 		ConditionSunny: {
@@ -104,8 +103,16 @@ var (
 		},
 	}
 
-	// coloredIcon colored icons with the same spacing
 	coloredIcon = map[string][]string{
+		ConditionClear: {
+			"             ",
+			"\033[38;5;226m    \\   /    \033[0m",
+			"\033[38;5;226m     .-.     \033[0m",
+			"\033[38;5;226m  ― (   ) ―  \033[0m",
+			"\033[38;5;226m     `-'     \033[0m",
+			"\033[38;5;226m    /   \\    \033[0m",
+			"             ",
+		},
 		ConditionSunny: {
 			"             ",
 			"\033[38;5;226m    \\   /    \033[0m",
@@ -199,7 +206,6 @@ var (
 	}
 )
 
-// getIcon returns the ASCII art for a given weather condition with proper spacing
 func getIcon(name string, useColors bool) []string {
 	if !useColors {
 		return icon[name]
@@ -211,10 +217,8 @@ func getIcon(name string, useColors bool) []string {
 	return icon[name]
 }
 
-// getWeatherIcon determines which icon to use based on weather condition
 func getWeatherIcon(weatherMain string, weatherID int, useColors bool) []string {
 	iconMap := map[int]string{
-		// Thunderstorm
 		200: ConditionThunderstorm,
 		201: ConditionThunderstorm,
 		202: ConditionThunderstorm,
@@ -226,7 +230,6 @@ func getWeatherIcon(weatherMain string, weatherID int, useColors bool) []string 
 		231: ConditionThunderstorm,
 		232: ConditionThunderstorm,
 
-		// Drizzle
 		300: ConditionLightShowers,
 		301: ConditionLightShowers,
 		302: ConditionLightShowers,
@@ -237,7 +240,6 @@ func getWeatherIcon(weatherMain string, weatherID int, useColors bool) []string 
 		314: ConditionLightShowers,
 		321: ConditionLightShowers,
 
-		// Rain
 		500: ConditionLightShowers,
 		501: ConditionLightShowers,
 		502: ConditionHeavyShowers,
@@ -249,7 +251,6 @@ func getWeatherIcon(weatherMain string, weatherID int, useColors bool) []string 
 		522: ConditionHeavyShowers,
 		531: ConditionHeavyShowers,
 
-		// Snow
 		600: ConditionLightSnow,
 		601: ConditionHeavySnow,
 		602: ConditionHeavySnow,
@@ -262,7 +263,6 @@ func getWeatherIcon(weatherMain string, weatherID int, useColors bool) []string 
 		621: ConditionHeavySnow,
 		622: ConditionHeavySnow,
 
-		// Atmosphere
 		701: ConditionFog,
 		711: ConditionFog,
 		721: ConditionFog,
@@ -274,10 +274,8 @@ func getWeatherIcon(weatherMain string, weatherID int, useColors bool) []string 
 		771: ConditionFog,
 		781: ConditionFog,
 
-		// Clear
 		800: ConditionSunny,
 
-		// Clouds
 		801: ConditionPartlyCloudy,
 		802: ConditionCloudy,
 		803: ConditionVeryCloudy,
@@ -293,6 +291,10 @@ func getWeatherIcon(weatherMain string, weatherID int, useColors bool) []string 
 			iconName = ConditionSunny
 		case ConditionClouds:
 			iconName = ConditionCloudy
+		case ConditionVeryCloudy:
+			iconName = ConditionVeryCloudy
+		case ConditionOvercast:
+			iconName = ConditionVeryCloudy
 		case ConditionRain:
 			iconName = ConditionLightShowers
 		case ConditionDrizzle:
